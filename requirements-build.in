@@ -1,0 +1,9 @@
+# Input for requirements-build.txt, used only to build yeelight-setup.exe.
+# To update, with Python 3.12:
+#   pip-compile --allow-unsafe --generate-hashes requirements-build.in
+-r requirements.txt
+pyinstaller>=6.10
+# PyInstaller needs these two only on Windows. They are listed here so that
+# they stay in the lock file even when it is regenerated on Linux.
+pefile
+pywin32-ctypes

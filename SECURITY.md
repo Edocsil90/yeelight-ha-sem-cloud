@@ -16,3 +16,4 @@ Please do not open a public issue. Use **Security → Report a vulnerability** o
 - The bulb token is saved to `yeelight_token_<id>.txt`, readable only by the current user on Linux and macOS. This file is listed in `.gitignore`.
 - The miIO protocol uses MD5 and AES-128-CBC with a fixed IV derived from the token. These come from the device protocol and cannot be changed.
 - Each release includes a SHA-256 file for the `.exe`.
+- The `.exe` is built with exact dependency versions checked by hash (`requirements-build.txt`), and GitHub Actions are pinned to commit hashes. Dependabot proposes updates, and each pull request is built and tested.

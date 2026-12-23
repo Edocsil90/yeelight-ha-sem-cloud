@@ -1,2 +1,3 @@
-# Only AES-CBC and PKCS7 are used. The minimum version includes all fixes published up to April 2026.
+# Only AES-CBC and PKCS7 are used. Minimum version on purpose, so users get security fixes.
+# The exact versions used to build the .exe are in requirements-build.txt.
 cryptography>=50.0.2
