@@ -20,10 +20,12 @@ import json
 import locale
 import os
 import random
+import secrets
 import socket
 import struct
 import sys
 import time
+import warnings
 
 try:
     from cryptography.hazmat.primitives import padding
@@ -32,7 +34,7 @@ except ImportError:  # pragma: no cover
     print("Missing dependency / Falta uma dependência: pip install cryptography")
     sys.exit(1)
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 MIIO_PORT = 54321
 YEELIGHT_PORT = 55443
@@ -41,6 +43,7 @@ HELLO_PACKET = bytes.fromhex("21310020") + b"\xff" * 28
 HIDDEN_TOKENS = (b"\x00" * 16, b"\xff" * 16)
 MAX_LAN_REPLY = 64 * 1024
 MAX_DISCOVERED = 32
+MAX_SSID_BYTES = 32
 
 
 # --------------------------------------------------------------------------- #
@@ -78,13 +81,27 @@ MESSAGES = {
         "not_yeelight": "[!] This does not look like a Yeelight bulb ({model}). Continue anyway? [y/N] ",
         "token_saved": "[OK] Token saved to {path}\n     Keep this file private and never publish it.",
         "token_save_fail": "[!] Could not save the token file: {err}",
-        "token_show": "     Token: {token}",
+        "continue_no_token": (
+            "    Nothing has been changed on the bulb yet. Home Assistant does not need the token,\n"
+            "    but to get it again you would have to factory-reset the bulb.\n"
+            "    Continue without saving it? [y/N] "
+        ),
         "lan_ok": "[OK] LAN control enabled.",
         "lan_unexpected": "[!] Unexpected reply: {res}",
         "comm_error": "[X] Communication error: {err}",
         "ask_ssid": "Wi-Fi name (SSID, 2.4 GHz): ",
         "ask_pwd": "Wi-Fi password (hidden): ",
         "empty": "[!] This field cannot be empty.",
+        "bad_ssid": "[!] Invalid SSID: use at most 32 bytes and no control characters.",
+        "bad_pwd": (
+            "[!] Invalid password: use 8 to 63 characters without accents, or 64 hexadecimal digits.\n"
+            "    If you pasted it with Ctrl+V, try right-click to paste, or type it."
+        ),
+        "pwd_visible": (
+            "[X] This terminal cannot hide the password, so it was not requested.\n"
+            "    Run the tool in a normal Command Prompt, PowerShell or terminal window."
+        ),
+        "input_closed": "[X] No more input available. Stopped.",
         "ssid_warn": "[!] The SSID has special characters. Some bulbs fail with these.",
         "confirm_wifi": "Send the Wi-Fi settings (SSID: \"{ssid}\") to {model} at {ip}? [Y/n] ",
         "aborted": "Cancelled.",
@@ -151,13 +168,27 @@ MESSAGES = {
         "not_yeelight": "[!] Isto não parece uma lâmpada Yeelight ({model}). Continuar na mesma? [s/N] ",
         "token_saved": "[OK] Token guardado em {path}\n     Guarde este ficheiro em privado e nunca o publique.",
         "token_save_fail": "[!] Não foi possível guardar o ficheiro do token: {err}",
-        "token_show": "     Token: {token}",
+        "continue_no_token": (
+            "    A lâmpada ainda não foi alterada. O Home Assistant não precisa do token,\n"
+            "    mas para o voltar a obter teria de repor as definições de fábrica da lâmpada.\n"
+            "    Continuar sem o guardar? [s/N] "
+        ),
         "lan_ok": "[OK] Controlo LAN ativado.",
         "lan_unexpected": "[!] Resposta inesperada: {res}",
         "comm_error": "[X] Erro de comunicação: {err}",
         "ask_ssid": "Nome da rede Wi-Fi (SSID, 2,4 GHz): ",
         "ask_pwd": "Palavra-passe do Wi-Fi (não aparece no ecrã): ",
         "empty": "[!] Este campo não pode ficar vazio.",
+        "bad_ssid": "[!] SSID inválido: use no máximo 32 bytes e nenhum carácter de controlo.",
+        "bad_pwd": (
+            "[!] Palavra-passe inválida: use 8 a 63 caracteres sem acentos, ou 64 dígitos hexadecimais.\n"
+            "    Se a colou com Ctrl+V, experimente colar com o botão direito do rato ou escrevê-la."
+        ),
+        "pwd_visible": (
+            "[X] Este terminal não consegue esconder a palavra-passe, por isso não foi pedida.\n"
+            "    Execute a ferramenta numa janela normal da Linha de comandos, do PowerShell ou do terminal."
+        ),
+        "input_closed": "[X] Não há mais dados de entrada. Execução interrompida.",
         "ssid_warn": "[!] O SSID tem caracteres especiais. Algumas lâmpadas falham com estes caracteres.",
         "confirm_wifi": "Enviar as definições do Wi-Fi (SSID: \"{ssid}\") para {model} em {ip}? [S/n] ",
         "aborted": "Cancelado.",
@@ -514,11 +545,31 @@ def clean(value, max_length=120):
     return text if len(text) <= max_length else text[:max_length] + "..."
 
 
+class InputClosed(Exception):
+    """Standard input ended, so no question can be answered."""
+
+
+class PasswordNotHidden(Exception):
+    """The terminal cannot hide what is typed."""
+
+
 def ask(prompt):
     try:
         return input(prompt)
     except EOFError:
-        return ""
+        raise InputClosed() from None
+
+
+def ask_password(prompt):
+    """Read a password without echo. Refuse to read it if it would be visible."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            raise PasswordNotHidden() from None
+        except EOFError:
+            raise InputClosed() from None
 
 
 def ask_yes(prompt, default):
@@ -528,22 +579,48 @@ def ask_yes(prompt, default):
     return answer in t("yes")
 
 
+def valid_ssid(ssid):
+    size = len(ssid.encode("utf-8", errors="surrogateescape"))
+    has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in ssid)
+    return 1 <= size <= MAX_SSID_BYTES and not has_control
+
+
+def valid_wifi_password(password):
+    """WPA2: 8 to 63 printable ASCII characters, or a 64-digit hexadecimal key."""
+    if len(password) == 64:
+        return all(ch in "0123456789abcdefABCDEF" for ch in password)
+    return 8 <= len(password) <= 63 and all(32 <= ord(ch) <= 126 for ch in password)
+
+
 def ssid_has_special_chars(ssid):
     allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
     return any(ch not in allowed for ch in ssid)
 
 
 def save_token(model, device_id, token, ip):
+    """Write the token to a new private file, then move it over any older one.
+
+    Reusing an existing file would keep its permissions (and its hard links).
+    """
     did_hex = device_id.hex()
     path = os.path.abspath("yeelight_token_%s.txt" % did_hex)
     content = (
         "# KEEP PRIVATE / GUARDAR EM PRIVADO\n"
         "model={model}\ndevice_id={did}\ntoken={token}\nsetup_ip={ip}\n"
     ).format(model=model, did=int(did_hex, 16), token=token.hex(), ip=ip)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)  # readable by the current user only
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
+    # Not tempfile.mkstemp: on Windows it can hang if the folder is not writable.
+    temp_path = "%s.%s.txt" % (path[:-4], secrets.token_hex(8))
+    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -634,7 +711,9 @@ def run(args):
         print(t("token_saved", path=save_token(model, device_id, token, ip)))
     except OSError as err:
         print(t("token_save_fail", err=err))
-        print(t("token_show", token=token.hex()))
+        if not ask_yes(t("continue_no_token"), default=False):
+            print(t("aborted"))
+            return 1
 
     # Step 2 -----------------------------------------------------------------
     print(t("step", n=2, name=t("s2")))
@@ -650,21 +729,16 @@ def run(args):
 
     # Step 3 -----------------------------------------------------------------
     print(t("step", n=3, name=t("s3")))
-    ssid = args.ssid or ""
-    while not ssid:
+    ssid = args.ssid or ask(t("ask_ssid"))
+    while not valid_ssid(ssid):
+        print(t("bad_ssid") if ssid else t("empty"))
         ssid = ask(t("ask_ssid"))
-        if not ssid:
-            print(t("empty"))
     if ssid_has_special_chars(ssid):
         print(t("ssid_warn"))
-    password = ""
-    while not password:
-        try:
-            password = getpass.getpass(t("ask_pwd"))
-        except EOFError:
-            password = ""
-        if not password:
-            print(t("empty"))
+    password = ask_password(t("ask_pwd"))
+    while not valid_wifi_password(password):
+        print(t("bad_pwd") if password else t("empty"))
+        password = ask_password(t("ask_pwd"))
     if not ask_yes(t("confirm_wifi", ssid=ssid, model=model, ip=ip), default=True):
         print(t("aborted"))
         return 1
@@ -743,8 +817,19 @@ def main(argv=None):
         print()
         print(t("aborted"))
         code = 130
+    except InputClosed:
+        print()
+        print(t("input_closed"))
+        code = 1
+    except PasswordNotHidden:
+        print()
+        print(t("pwd_visible"))
+        code = 1
     if getattr(sys, "frozen", False) and not args.no_pause:
-        ask(t("exit"))
+        try:
+            ask(t("exit"))
+        except (InputClosed, KeyboardInterrupt):
+            pass
     return code
 
 
