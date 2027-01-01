@@ -22,7 +22,7 @@ powershell (Get-FileHash yeelight-setup.exe -Algorithm SHA256).Hash
 
 ### Opção B — Script Python
 
-Requer Python 3.9 ou mais recente.
+Requer Python 3.11 ou mais recente. As versões anteriores já não recebem atualizações de segurança.
 
 ```
 pip install -r requirements.txt
@@ -54,6 +54,8 @@ A ferramenta não mexe no router nem na firewall: as regras do passo 7 têm de s
 Outros modelos `yeelink.light.*` antigos devem funcionar da mesma forma, mas não foram testados.
 
 ## Configuração manual — requisitos
+
+> ⚠️ Se possível, use a [ferramenta `yeelight-setup`](#configuração-rápida-recomendada). Este guia manual mantém-se como referência: depende do pacote npm `miio`, que não é atualizado há anos e já não recebe correções de segurança. Se o seguir, desinstale o pacote no fim: `npm uninstall -g miio`.
 
 - [Node.js](https://nodejs.org/) e a CLI `miio`:
   ```
