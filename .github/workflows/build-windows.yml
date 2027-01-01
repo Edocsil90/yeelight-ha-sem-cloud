@@ -20,7 +20,14 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          # This Python ends up inside the .exe, and Dependabot does not check it.
+          # Use a series that still gets Windows installers (3.14: until October 2027);
+          # after that, move to a newer one and regenerate requirements-build.txt.
+          python-version: "3.14"
+          check-latest: true
+
+      - name: Show the Python and OpenSSL versions that go into the .exe
+        run: python -c "import sys, ssl; print(sys.version); print(ssl.OPENSSL_VERSION)"
 
       - name: Install pinned dependencies (versions and hashes)
         run: >-

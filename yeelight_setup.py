@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover
     print("Missing dependency / Falta uma dependência: pip install cryptography")
     sys.exit(1)
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 MIIO_PORT = 54321
 YEELIGHT_PORT = 55443
